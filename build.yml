@@ -1,0 +1,147 @@
+name: Crea APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - name: Scrivi il progetto
+        run: |
+          mkdir -p app/src/main/java/it/centro/ps4
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'it.centro.ps4'
+            compileSdk 35
+            defaultConfig { applicationId 'it.centro.ps4'; minSdk 31; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Centro PS4">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/it/centro/ps4/MainActivity.java <<'EOF'
+          package it.centro.ps4;
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.hardware.*;
+          import android.hardware.lights.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+
+          public class MainActivity extends Activity implements SensorEventListener {
+            final Handler h = new Handler(Looper.getMainLooper());
+            InputDevice pad; LightsManager.LightsSession luce; SensorManager sm;
+            TextView info; SeekBar forza; LinearLayout box;
+            int colore = Color.MAGENTA, tinta = 0; boolean arcobaleno;
+            String tasto = "-", levette = "-", tocco = "-", giro = "-", acc = "-";
+
+            public void onCreate(Bundle b) {
+              super.onCreate(b);
+              box = new LinearLayout(this); box.setOrientation(1); box.setPadding(40, 100, 40, 80);
+              box.setBackgroundColor(0xFF0D0926);
+              info = testo("Abbina il controller e apri di nuovo l'app");
+              bottone("VIBRA TUTTO", 0xFFE5184F, () -> vibra(-1));
+              bottone("MOTORE 1", 0xFF5B6CFF, () -> vibra(0));
+              bottone("MOTORE 2", 0xFF5B6CFF, () -> vibra(1));
+              testo("Potenza");
+              forza = new SeekBar(this); forza.setMax(254); forza.setProgress(254); box.addView(forza);
+              bottone("LUCE ROSSA", 0xFFC0142C, () -> fissa(Color.RED));
+              bottone("LUCE VERDE", 0xFF118040, () -> fissa(Color.GREEN));
+              bottone("LUCE BLU", 0xFF1740C0, () -> fissa(Color.BLUE));
+              bottone("ARCOBALENO", 0xFFB02890, () -> arcobaleno = true);
+              bottone("ATTIVA TOUCHPAD", 0xFF444466, () -> box.requestPointerCapture());
+              box.setFocusable(true); box.setFocusableInTouchMode(true);
+              box.setOnCapturedPointerListener((v, e) -> { tocco = (int) e.getX() + " , " + (int) e.getY(); return true; });
+              ScrollView s = new ScrollView(this); s.addView(box); setContentView(s);
+            }
+            TextView testo(String t) {
+              TextView v = new TextView(this); v.setText(t); v.setTextColor(Color.WHITE); v.setTextSize(16); box.addView(v); return v;
+            }
+            void bottone(String t, int c, Runnable r) {
+              Button v = new Button(this); v.setText(t); v.setTextColor(Color.WHITE);
+              v.setBackgroundTintList(android.content.res.ColorStateList.valueOf(c));
+              v.setOnClickListener(x -> r.run()); box.addView(v);
+            }
+            protected void onResume() {
+              super.onResume();
+              for (int id : InputDevice.getDeviceIds()) {
+                InputDevice d = InputDevice.getDevice(id);
+                if (d != null && d.getVendorId() == 0x054c && (d.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) pad = d;
+              }
+              if (pad != null) {
+                luce = pad.getLightsManager().openSession();
+                sm = pad.getSensorManager();
+                for (int tipo : new int[]{Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ACCELEROMETER}) {
+                  Sensor s = sm.getDefaultSensor(tipo);
+                  if (s != null) sm.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
+                }
+              }
+              h.post(ciclo);
+            }
+            protected void onPause() {
+              super.onPause(); h.removeCallbacks(ciclo);
+              if (sm != null) sm.unregisterListener(this);
+              if (luce != null) luce.close();
+              if (pad != null) pad.getVibratorManager().cancel();
+              pad = null; luce = null; sm = null;
+            }
+            final Runnable ciclo = new Runnable() {
+              public void run() {
+                if (arcobaleno) { tinta = (tinta + 8) % 360; accendi(Color.HSVToColor(new float[]{tinta, 1, 1})); }
+                if (pad != null) {
+                  BatteryState bs = pad.getBatteryState();
+                  String bat = bs.isPresent() && bs.getCapacity() >= 0 ? (int) (bs.getCapacity() * 100) + "%" : "non disponibile";
+                  info.setText("Collegato: " + pad.getName() + "\nBatteria: " + bat + "\nTasto: " + tasto + "\nLevette: " + levette + "\nTouchpad: " + tocco + "\nGiroscopio: " + giro + "\nAccelerometro: " + acc);
+                }
+                h.postDelayed(this, 100);
+              }
+            };
+            void vibra(int quale) {
+              if (pad == null) return;
+              VibratorManager vm = pad.getVibratorManager();
+              int[] ids = vm.getVibratorIds();
+              for (int i = 0; i < ids.length; i++)
+                if (quale < 0 || quale == i) vm.getVibrator(ids[i]).vibrate(VibrationEffect.createOneShot(800, forza.getProgress() + 1));
+            }
+            void fissa(int c) { arcobaleno = false; accendi(c); }
+            void accendi(int c) {
+              if (luce == null) return;
+              for (Light l : pad.getLightsManager().getLights())
+                if (l.hasRgbControl()) luce.requestLights(new LightsRequest.Builder().addLight(l, new LightState.Builder().setColor(c).build()).build());
+            }
+            public boolean dispatchKeyEvent(KeyEvent e) {
+              if (!e.isFromSource(InputDevice.SOURCE_GAMEPAD)) return super.dispatchKeyEvent(e);
+              tasto = e.getAction() == KeyEvent.ACTION_DOWN ? KeyEvent.keyCodeToString(e.getKeyCode()).replace("KEYCODE_", "") : "-";
+              return true;
+            }
+            public boolean dispatchGenericMotionEvent(MotionEvent e) {
+              if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(e);
+              levette = String.format("S %.1f %.1f  D %.1f %.1f", e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y), e.getAxisValue(MotionEvent.AXIS_Z), e.getAxisValue(MotionEvent.AXIS_RZ));
+              return true;
+            }
+            public void onSensorChanged(SensorEvent e) {
+              String v = String.format("%.1f  %.1f  %.1f", e.values[0], e.values[1], e.values[2]);
+              if (e.sensor.getType() == Sensor.TYPE_GYROSCOPE) giro = v; else acc = v;
+            }
+            public void onAccuracyChanged(Sensor s, int a) {}
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: CentroPS4, path: app/build/outputs/apk/debug/app-debug.apk}
